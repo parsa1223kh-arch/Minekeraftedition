@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="fa">
+<head>
+<meta charset="utf-8">
+<title>ماینکرفت سه‌بعدی</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<style>
+:root{--bg:#87ceeb;--ui:rgba(0,0,0,.45);--fg:#fff;box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);touch-action:none;-webkit-user-select:none;user-select:none;font-family:system-ui,Tahoma,sans-serif}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#joy{position:fixed;left:24px;bottom:calc(28px + env(safe-area-inset-bottom,0px));width:130px;height:130px;border-radius:50%;background:var(--ui);touch-action:none}
+#knob{position:absolute;left:45px;top:45px;width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.75)}
+.btn{position:fixed;border:0;border-radius:14px;background:var(--ui);color:var(--fg);font-size:16px;padding:12px 16px;touch-action:none}
+#jump{right:24px;bottom:calc(40px + env(safe-area-inset-bottom,0px));width:76px;height:76px;border-radius:50%}
+#mode{right:24px;bottom:calc(130px + env(safe-area-inset-bottom,0px))}
+#bar{position:fixed;left:50%;transform:translateX(-50%);top:calc(10px + env(safe-area-inset-top,0px));display:flex;gap:6px}
+#bar div{width:40px;height:40px;border-radius:8px;border:3px solid transparent;box-sizing:border-box}
+#bar div.on{border-color:#fff}
+#cross{position:fixed;left:50%;top:50%;width:14px;height:14px;margin:-7px;pointer-events:none;color:#fff;text-align:center;line-height:14px;text-shadow:0 0 3px #000}
+#hint{position:fixed;left:0;right:0;top:calc(64px + env(safe-area-inset-top,0px));text-align:center;color:#fff;text-shadow:0 0 4px #000;font-size:13px;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="cross">+</div>
+<div id="bar"></div>
+<div id="hint">چپ: حرکت · کشیدن روی صفحه: نگاه کردن · ضربه: شکستن/گذاشتن</div>
+<div id="joy"><div id="knob"></div></div>
+<button class="btn" id="mode">⛏ شکستن</button>
+<button class="btn" id="jump">پرش</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const W=40,H=24,D=40;
+const world=new Uint8Array(W*H*D);
+const idx=(x,y,z)=>x+W*(z+D*y);
+const inB=(x,y,z)=>x>=0&&x<W&&y>=0&&y<H&&z>=0&&z<D;
+const get=(x,y,z)=>inB(x,y,z)?world[idx(x,y,z)]:0;
+const COL={1:[.36,.7,.25],2:[.52,.36,.22],3:[.5,.5,.52],4:[.45,.3,.15],5:[.7,.3,.25],6:[.2,.5,.15]};
+const PAL=[1,2,3,4,5];
+
+// terrain
+for(let x=0;x<W;x++)for(let z=0;z<D;z++){
+  const h=Math.floor(7+3*Math.sin(x*.18)+3*Math.cos(z*.22)+2*Math.sin((x+z)*.09));
+  for(let y=0;y<=h;y++)world[idx(x,y,z)]=y===h?1:(y>h-3?2:3);
+}
+// trees
+for(let i=0;i<18;i++){
+  const x=3+Math.floor(Math.random()*(W-6)),z=3+Math.floor(Math.random()*(D-6));
+  let y=H-1;while(y>0&&!get(x,y,z))y--;
+  if(get(x,y,z)!==1)continue;
+  for(let t=1;t<=4;t++)world[idx(x,y+t,z)]=4;
+  for(let dx=-2;dx<=2;dx++)for(let dz=-2;dz<=2;dz++)for(let dy=3;dy<=5;dy++){
+    if(Math.abs(dx)+Math.abs(dz)+(dy>4?1:0)>3)continue;
+    if(!get(x+dx,y+dy,z+dz)&&inB(x+dx,y+dy,z+dz))world[idx(x+dx,y+dy,z+dz)]=6;
+  }
+}
+
+// renderer
+const cv=document.getElementById('c');
+const R=new THREE.WebGLRenderer({canvas:cv,antialias:false});
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87ceeb);
+scene.fog=new THREE.Fog(0x87ceeb,15,50);
+const cam=new THREE.PerspectiveCamera(70,1,.05,100);
+cam.rotation.order='YXZ';
+function resize(){R.setSize(innerWidth,innerHeight,false);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+
+// mesh
+const F=[
+ {d:[1,0,0],c:[[1,0,0],[1,1,0],[1,1,1],[1,0,1]],s:.8},
+ {d:[-1,0,0],c:[[0,0,1],[0,1,1],[0,1,0],[0,0,0]],s:.8},
+ {d:[0,1,0],c:[[0,1,1],[1,1,1],[1,1,0],[0,1,0]],s:1},
+ {d:[0,-1,0],c:[[0,0,0],[1,0,0],[1,0,1],[0,0,1]],s:.5},
+ {d:[0,0,1],c:[[1,0,1],[1,1,1],[0,1,1],[0,0,1]],s:.7},
+ {d:[0,0,-1],c:[[0,0,0],[0,1,0],[1,1,0],[1,0,0]],s:.7}];
+const mat=new THREE.MeshBasicMaterial({vertexColors:true});
+let mesh=null;
+function rebuild(){
+  const P=[],C=[],I=[];
+  for(let y=0;y<H;y++)for(let z=0;z<D;z++)for(let x=0;x<W;x++){
+    const b=world[idx(x,y,z)];if(!b)continue;
+    const col=COL[b];
+    for(const f of F){
+      if(get(x+f.d[0],y+f.d[1],z+f.d[2]))continue;
+      const n=P.length/3;
+      for(const v of f.c){P.push(x+v[0],y+v[1],z+v[2]);C.push(col[0]*f.s,col[1]*f.s,col[2]*f.s)}
+      I.push(n,n+1,n+2,n,n+2,n+3);
+    }
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(P,3));
+  g.setAttribute('color',new THREE.Float32BufferAttribute(C,3));
+  g.setIndex(I);
+  if(mesh){scene.remove(mesh);mesh.geometry.dispose()}
+  mesh=new THREE.Mesh(g,mat);scene.add(mesh);
+}
+rebuild();
+const sel=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.01,1.01,1.01)),new THREE.LineBasicMaterial({color:0x000000}));
+sel.visible=false;scene.add(sel);
+
+// player
+const pl={x:W/2,y:H-1,z:D/2,vy:0,yaw:0,pitch:0,ground:false};
+{let y=H-1;while(y>0&&!get(Math.floor(pl.x),y,Math.floor(pl.z)))y--;pl.y=y+1.01}
+function hit(px,py,pz){
+  const r=.3;
+  for(let x=Math.floor(px-r);x<=Math.floor(px+r);x++)
+  for(let y=Math.floor(py);y<=Math.floor(py+1.7);y++)
+  for(let z=Math.floor(pz-r);z<=Math.floor(pz+r);z++){
+    if(x<0||x>=W||z<0||z>=D||y<0)return true;
+    if(get(x,y,z))return true;
+  }
+  return false;
+}
+
+// input: joystick
+const joy=document.getElementById('joy'),knob=document.getElementById('knob');
+let mv={x:0,y:0},jid=null;
+function joyMove(e){
+  const r=joy.getBoundingClientRect();
+  let dx=e.clientX-(r.left+r.width/2),dy=e.clientY-(r.top+r.height/2);
+  const m=Math.hypot(dx,dy),max=50;
+  if(m>max){dx*=max/m;dy*=max/m}
+  knob.style.left=45+dx+'px';knob.style.top=45+dy+'px';
+  mv.x=dx/max;mv.y=-dy/max;
+}
+joy.addEventListener('pointerdown',e=>{jid=e.pointerId;joy.setPointerCapture(jid);joyMove(e);e.preventDefault()});
+joy.addEventListener('pointermove',e=>{if(e.pointerId===jid)joyMove(e)});
+const joyEnd=e=>{if(e.pointerId!==jid)return;jid=null;mv.x=mv.y=0;knob.style.left=knob.style.top='45px'};
+joy.addEventListener('pointerup',joyEnd);joy.addEventListener('pointercancel',joyEnd);
+
+// input: buttons
+let wantJump=false;
+const jb=document.getElementById('jump');
+jb.addEventListener('pointerdown',e=>{wantJump=true;e.preventDefault()});
+let placeMode=false;
+const mb=document.getElementById('mode');
+mb.addEventListener('click',()=>{placeMode=!placeMode;mb.textContent=placeMode?'🧱 گذاشتن':'⛏ شکستن'});
+let cur=0;const bar=document.getElementById('bar');
+PAL.forEach((b,i)=>{
+  const d=document.createElement('div');
+  d.style.background='rgb('+COL[b].map(v=>Math.round(v*255)).join(',')+')';
+  d.onclick=()=>{cur=i;[...bar.children].forEach((c,j)=>c.classList.toggle('on',j===i))};
+  bar.appendChild(d);
+});
+bar.children[0].classList.add('on');
+
+// input: look + tap
+const ptrs=new Map();
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY,t:performance.now()})});
+cv.addEventListener('pointermove',e=>{
+  const p=ptrs.get(e.pointerId);if(!p)return;
+  pl.yaw-=(e.clientX-p.x)*.006;
+  pl.pitch=Math.max(-1.5,Math.min(1.5,pl.pitch-(e.clientY-p.y)*.006));
+  p.x=e.clientX;p.y=e.clientY;
+});
+function endPtr(e){
+  const p=ptrs.get(e.pointerId);if(!p)return;
+  ptrs.delete(e.pointerId);
+  if(e.type==='pointerup'&&Math.hypot(e.clientX-p.sx,e.clientY-p.sy)<12&&performance.now()-p.t<300)act();
+}
+cv.addEventListener('pointerup',endPtr);cv.addEventListener('pointercancel',endPtr);
+
+// raycast
+const dir=new THREE.Vector3();
+function ray(){
+  cam.getWorldDirection(dir);
+  const o=cam.position;let prev=null;
+  for(let t=0;t<6;t+=.04){
+    const x=Math.floor(o.x+dir.x*t),y=Math.floor(o.y+dir.y*t),z=Math.floor(o.z+dir.z*t);
+    if(get(x,y,z))return{b:[x,y,z],p:prev};
+    prev=[x,y,z];
+  }
+  return null;
+}
+function act(){
+  const h=ray();if(!h)return;
+  if(!placeMode){world[idx(...h.b)]=0;rebuild()}
+  else if(h.p&&inB(...h.p)){
+    const [x,y,z]=h.p;
+    world[idx(x,y,z)]=PAL[cur];
+    if(hit(pl.x,pl.y,pl.z))world[idx(x,y,z)]=0;else rebuild();
+  }
+}
+
+// game loop
+let last=performance.now();
+function loop(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;
+  const s=Math.sin(pl.yaw),c=Math.cos(pl.yaw);
+  const sp=5;
+  const vx=(-s*mv.y+c*mv.x)*sp,vz=(-c*mv.y-s*mv.x)*sp;
+  let nx=pl.x+vx*dt;if(!hit(nx,pl.y,pl.z))pl.x=nx;
+  let nz=pl.z+vz*dt;if(!hit(pl.x,pl.y,nz))pl.z=nz;
+  if(wantJump&&pl.ground){pl.vy=8}
+  wantJump=false;
+  pl.vy-=25*dt;
+  const ny=pl.y+pl.vy*dt;
+  if(!hit(pl.x,ny,pl.z)){pl.y=ny;pl.ground=false}
+  else{if(pl.vy<0)pl.ground=true;pl.vy=0}
+  if(pl.y<-10){pl.y=H;pl.vy=0}
+  cam.position.set(pl.x,pl.y+1.6,pl.z);
+  cam.rotation.set(pl.pitch,pl.yaw,0);
+  const h=ray();
+  if(h){sel.visible=true;sel.position.set(h.b[0]+.5,h.b[1]+.5,h.b[2]+.5)}else sel.visible=false;
+  R.render(scene,cam);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
